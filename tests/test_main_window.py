@@ -85,6 +85,69 @@ class TestMainWindowRestore(unittest.TestCase):
                 self.window._page_widgets["queue"],
             )
 
+    def test_tray_quit_saves_the_latest_selection(self) -> None:
+        home = Path(self._tmp_home.name)
+        songs = [Song(file_path=create_test_wav(home, name)) for name in ("a.wav", "b.wav")]
+        self.playlist_manager.load_playlist(songs)
+        # Closing to the tray captures the old row. The user can still switch tracks.
+        self.playlist_manager.set_session_state(self.window._build_session_state())
+        self.playlist_manager.go_to(1)
+        with patch("app.ui.main_window.QApplication") as app:
+            self.window._on_tray_quit()
+            app.instance.return_value.quit.assert_called_once()
+
+        self.audio_engine.play.reset_mock()
+        self.assertTrue(self.playlist_manager.load_from_m3u())
+        self.assertEqual(self.playlist_manager.current_index, 1)
+        self.audio_engine.play.assert_not_called()
+
+    def test_minimizing_to_tray_does_not_silence_the_next_import(self) -> None:
+        first = create_test_wav(self._tmp_home.name, "first.wav")
+        second = create_test_wav(self._tmp_home.name, "second.wav")
+        self.playlist_manager.load_playlist([Song(file_path=first)])
+        with (patch.object(self.window, "_tray_icon", MagicMock()),
+              patch.object(self.window, "_close_to_tray", True)):
+            self.window.closeEvent(MagicMock())
+
+        self.audio_engine.play.reset_mock()
+        self.playlist_manager.load_playlist([Song(file_path=second)])
+        self.audio_engine.play.assert_called_once_with(second)
+
+    def test_restoring_finished_queue_waits_for_play(self) -> None:
+        path = create_test_wav(self._tmp_home.name, "finished.wav")
+        self.playlist_manager.load_playlist([Song(file_path=path)])
+        self.playlist_manager.next()
+        self.assertEqual(self.playlist_manager.current_index, -1)
+        self.playlist_manager.set_session_state(self.window._build_session_state())
+        self.playlist_manager.save_to_m3u()
+
+        self.audio_engine.play.reset_mock()
+        self.assertTrue(self.playlist_manager.load_from_m3u())
+        self.audio_engine.play.assert_not_called()
+        self.assertEqual(self.playlist_manager.current_index, -1)
+        self.window._on_play_pause()
+        self.audio_engine.play.assert_called_once_with(str(Path(path).resolve()))
+
+    def test_missing_or_invalid_metadata_never_starts_audio(self) -> None:
+        path = create_test_wav(self._tmp_home.name, "legacy.wav")
+        self.playlist_manager.add_song(Song(file_path=path))
+        playlist = Path(self.playlist_manager.save_to_m3u())
+        meta = playlist.with_suffix(".meta.json")
+        for payload in (None, b'{"current_index": 0}', b"{", b"[]", b"\xff",
+                        b'{"current_index": null}', b'{"current_index": 0.5}',
+                        b'{"current_file_path": "bad\\u0000path"}'):
+            with self.subTest(payload=payload):
+                if payload is None:
+                    meta.unlink()
+                else:
+                    meta.write_bytes(payload)
+                self.audio_engine.play.reset_mock()
+                self.assertTrue(self.playlist_manager.load_from_m3u())
+                self.audio_engine.play.assert_not_called()
+                self.assertEqual(self.playlist_manager.current_index, 0)
+                self.window._on_play_pause()
+                self.audio_engine.play.assert_called_once_with(str(Path(path).resolve()))
+
     def test_song_info_area_is_bounded_to_protect_progress_slider(self) -> None:
         self.assertEqual(self.window.windowTitle(), window_title)
 

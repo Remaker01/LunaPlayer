@@ -355,6 +355,23 @@ class TestPlaylistPersistence(PlaylistManagerTestCase):
                 self.assertEqual(restored.session_state["position_ms"], 91234)
                 self.assertEqual(restored.session_state["play_state"], 2)
 
+    def test_invalid_entry_does_not_hide_later_tracks(self) -> None:
+        with TemporaryDirectory() as tmp, patch("pathlib.Path.home", return_value=Path(tmp)):
+            playlist = Path(self.loaded.save_to_m3u())
+            path = Path(create_test_wav(playlist.parent, "valid.wav")).resolve()
+            playlist.write_text("bad\x00path\nvalid.wav\n", encoding="utf-8-sig")
+            self.assertTrue(self.manager.load_from_m3u())
+            self.assertEqual([song.file_path for song in self.manager.playlist], [str(path)])
+            self.assertEqual(self.manager.session_state["current_file_path"], str(path))
+
+    def test_unreadable_playlist_leaves_queue_unchanged(self) -> None:
+        with TemporaryDirectory() as tmp, patch("pathlib.Path.home", return_value=Path(tmp)):
+            playlist = Path(self.loaded.save_to_m3u())
+            playlist.write_bytes(b"\xff")
+            before = self.loaded.playlist
+            self.assertFalse(self.loaded.load_from_m3u())
+            self.assertEqual(self.loaded.playlist, before)
+
     def test_load_from_m3u_skips_missing_entries(self) -> None:
         with TemporaryDirectory(prefix="lunaplayer_home_") as tmp_home:
             with patch("pathlib.Path.home", return_value=Path(tmp_home)):

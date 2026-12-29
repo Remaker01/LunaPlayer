@@ -324,8 +324,9 @@ class PlaylistManager(QObject):
 
         songs: list[Song] = []
         try:
-            lines = m3u_path.read_text(encoding="utf-8").splitlines()
-        except OSError:
+            lines = m3u_path.read_text(encoding="utf-8-sig").splitlines()
+        except (OSError, UnicodeError) as exc:
+            logger.warning("Failed to read saved playlist: %s", exc)
             return False
 
         session_state: dict[str, object] = {}
@@ -334,15 +335,21 @@ class PlaylistManager(QObject):
         try:
             with open(meta_path, "r", encoding="utf-8") as f:
                 meta = json.load(f)
-            meta_index = meta.get("current_index", 0)
+            if not isinstance(meta, dict):
+                raise ValueError("expected a JSON object")
+            saved_index = meta.get("current_index")
+            if type(saved_index) is int:
+                meta_index = saved_index
             mode_val = meta.get("play_mode", 0)
             session_state = {
                 "play_state": meta.get("play_state", 0),
                 "position_ms": meta.get("position_ms", 0),
                 "current_file_path": meta.get("current_file_path", ""),
             }
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
+        except FileNotFoundError:
             pass
+        except (OSError, ValueError) as exc:
+            logger.warning("Ignoring unreadable playlist metadata: %s", exc)
 
         for line in lines:
             line = line.strip()
@@ -351,10 +358,13 @@ class PlaylistManager(QObject):
             path = Path(line)
             if not path.is_absolute():
                 path = m3u_path.parent / line
-            resolved = str(path.resolve())
-
-            if not Path(resolved).exists():
-                logger.info("Skipping missing playlist entry: %s", resolved)
+            try:
+                resolved = str(path.resolve())
+                if not Path(resolved).is_file():
+                    logger.info("Skipping missing playlist entry: %s", resolved)
+                    continue
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.warning("Skipping invalid playlist entry: %s", exc)
                 continue
 
             try:
@@ -367,18 +377,25 @@ class PlaylistManager(QObject):
         if not songs:
             return False
 
-        current_file_path = str(session_state.get("current_file_path") or "")
-        if current_file_path:
-            resolved_current = str(Path(current_file_path).resolve())
-            matching_index = next(
-                (i for i, song in enumerate(songs) if song.file_path == resolved_current),
-                None,
-            )
-            if matching_index is not None:
-                meta_index = matching_index
+        current_file_path = session_state.get("current_file_path")
+        if isinstance(current_file_path, str) and current_file_path:
+            try:
+                resolved_current = str(Path(current_file_path).resolve())
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.warning("Ignoring invalid saved track path: %s", exc)
+            else:
+                meta_index = next(
+                    (i for i, song in enumerate(songs) if song.file_path == resolved_current),
+                    meta_index,
+                )
 
-        if not (0 <= meta_index < len(songs)):
+        # -1 is a finished or unselected queue. For older, index-only saves
+        # the UI still needs a path to distinguish restoration from a play request.
+        if not -1 <= meta_index < len(songs):
             meta_index = 0
+        selected_path = songs[meta_index].file_path if meta_index >= 0 else ""
+        if current_file_path != selected_path:
+            session_state = {"current_file_path": selected_path, "position_ms": 0, "play_state": 0}
 
         self._session_state = session_state
         self.load_playlist(songs, meta_index)

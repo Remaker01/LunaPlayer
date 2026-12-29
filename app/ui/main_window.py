@@ -1749,8 +1749,7 @@ class MainWindow(QMainWindow):
     @Slot()
     def _on_tray_quit(self) -> None:
         """Actually quit the application (bypass close-to-tray)."""
-        self._playlist_manager.save_to_m3u()
-        self._favorites_manager.save_favorites()
+        self._save_session()
         self._audio_engine.stop()
         QApplication.instance().quit()
 
@@ -2007,11 +2006,20 @@ class MainWindow(QMainWindow):
     # Cleanup
     # ================================================================
 
+    def _save_session(self) -> None:
+        """Snapshot the current row on both window close and tray exit."""
+        self._playlist_manager.set_session_state(self._build_session_state())
+        try:
+            self._playlist_manager.save_to_m3u()
+        finally:
+            # Minimizing to the tray leaves the window alive. A later import
+            # must not consume this snapshot as a pending startup restore.
+            self._playlist_manager.clear_session_state()
+        self._favorites_manager.save_favorites()
+
     def closeEvent(self, event) -> None:
         """Save state; minimise to tray or quit based on user preference."""
-        self._playlist_manager.set_session_state(self._build_session_state())
-        self._playlist_manager.save_to_m3u()
-        self._favorites_manager.save_favorites()
+        self._save_session()
         self._lyrics_window.close()
 
         if getattr(self, "_close_to_tray", True) and self._tray_icon is not None:
